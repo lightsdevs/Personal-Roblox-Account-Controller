@@ -193,7 +193,14 @@ impl Controller {
                 .iter()
                 .position(|a| a.username.eq_ignore_ascii_case(&name))
         });
-        self.refresh_description();
+        // A store update can move the selected row while its description is being edited.
+        let keep_draft = self.selected.len() == 1
+            && selected.len() == 1
+            && self.description_edited
+            && self.selected.first().is_some_and(|&i| self.accounts[i].description != self.description);
+        if !keep_draft {
+            self.refresh_description();
+        }
     }
     fn work(
         &mut self,
@@ -426,6 +433,7 @@ impl Controller {
             ui.label("No accounts yet. Add an account or import your existing CSV in Settings.");
         }
         let mut selected = None;
+        let mut reorder = None;
         // Reserve room for the frame, selection count, and session note.
         let footer_height = 2.0 * egui::TextStyle::Small.resolve(ui.style()).size
             + 3.0 * ui.spacing().item_spacing.y
@@ -456,11 +464,28 @@ impl Controller {
                             let title = format!("{}{mode}  |  {note}", account.username);
                             let row =
                                 egui::Button::selectable(self.selected.contains(&index), title)
+                                    .sense(egui::Sense::click_and_drag())
                                     .truncate()
                                     .corner_radius(0.0)
                                     .min_size(egui::vec2(ui.available_width(), 24.0));
-                            if ui.add(row).on_hover_text(&account.description).clicked() {
+                            let row = ui.add(row).on_hover_text(&account.description);
+                            if row.clicked() {
                                 selected = Some(index);
+                            }
+                            row.dnd_set_drag_payload(index);
+                            if let Some(source) = row.dnd_hover_payload::<usize>() {
+                                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                                    let after = pos.y >= row.rect.center().y;
+                                    let slot = index + usize::from(after);
+                                    let destination = slot - usize::from(*source < slot);
+                                    if destination != *source {
+                                        let y = if after { row.rect.bottom() } else { row.rect.top() };
+                                        ui.painter().hline(row.rect.x_range(), y, ui.visuals().selection.stroke);
+                                        if row.dnd_release_payload::<usize>().is_some() {
+                                            reorder = Some((*source, destination));
+                                        }
+                                    }
+                                }
                             }
                         }
                     });
@@ -472,6 +497,12 @@ impl Controller {
         if let Some(index) = selected {
             let modifiers = ui.input(|i| i.modifiers);
             self.select_click(index, modifiers.ctrl || modifiers.command, modifiers.shift);
+        }
+        if let Some((source, destination)) = reorder {
+            let mut accounts = self.accounts.clone();
+            let moved = accounts.remove(source);
+            accounts.insert(destination, moved);
+            self.save(ui.ctx(), accounts, "Account order saved.");
         }
         ui.small(format!("{} selected", self.selected.len()));
         ui.add_space(12.0);
