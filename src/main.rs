@@ -53,6 +53,7 @@ struct Controller {
     accounts: Vec<Account>,
     selected: BTreeSet<usize>,
     selection_anchor: Option<usize>,
+    pending_removal: Vec<String>,
     mixed_descriptions: bool,
     description_edited: bool,
     description: String,
@@ -95,6 +96,7 @@ impl Controller {
             accounts: Vec::new(),
             selected: BTreeSet::new(),
             selection_anchor: None,
+            pending_removal: Vec::new(),
             mixed_descriptions: false,
             description_edited: false,
             description: String::new(),
@@ -403,6 +405,21 @@ impl Controller {
             if ui.button("Add Account/Sign Back In").clicked() {
                 self.open_browser(ui.ctx(), true);
             }
+            let label = if self.selected.len() > 1 {
+                "Remove accounts"
+            } else {
+                "Remove account"
+            };
+            if ui
+                .add_enabled(!self.selected.is_empty(), egui::Button::new(label))
+                .clicked()
+            {
+                self.pending_removal = self
+                    .selected
+                    .iter()
+                    .map(|&i| self.accounts[i].username.clone())
+                    .collect();
+            }
         });
         ui.add_space(12.0);
         if self.accounts.is_empty() {
@@ -643,6 +660,49 @@ impl Controller {
             }
         });
     }
+    fn removal_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending_removal.is_empty() {
+            return;
+        }
+        let dialog = egui::Modal::new("remove_accounts".into()).show(ctx, |ui| {
+            ui.heading(if self.pending_removal.len() == 1 {
+                "Remove this account?"
+            } else {
+                "Remove these accounts?"
+            });
+            ui.label("The following saved logins will be removed from this controller.");
+            egui::ScrollArea::vertical()
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for username in &self.pending_removal {
+                        ui.label(username);
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui.button("Remove").clicked() {
+                    let names = std::mem::take(&mut self.pending_removal);
+                    let remaining = self
+                        .accounts
+                        .iter()
+                        .filter(|account| !names.contains(&account.username))
+                        .cloned()
+                        .collect();
+                    let message = if names.len() == 1 {
+                        format!("Removed {}.", names[0])
+                    } else {
+                        format!("Removed {} accounts.", names.len())
+                    };
+                    self.save(ctx, remaining, message);
+                }
+            });
+        });
+        if dialog.should_close() {
+            self.pending_removal.clear();
+        }
+    }
     fn apply_settings(
         &mut self,
         ctx: &egui::Context,
@@ -813,6 +873,7 @@ impl Controller {
                     }
                 });
         });
+        self.removal_dialog(ctx);
     }
     fn smoke_step(&mut self, ctx: &egui::Context) {
         let Some((stage, started)) = self.smoke else {
